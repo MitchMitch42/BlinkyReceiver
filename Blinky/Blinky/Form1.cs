@@ -236,7 +236,6 @@ namespace Blinky
             foreach (UInt32 data in Data)
             {
                 sb.AppendLine("1, 1, 1, 1, 1, 1, 1, 1, //bright start bit");
-                sb.AppendLine("0, 0, 0, 0, 0, 0, 0, 0, //dark start bit");
                 for (int i = 0; i < 32; i++)
                 {
                     if (((data << i) & 0x80000000) == 0)
@@ -245,10 +244,10 @@ namespace Blinky
                         sb.AppendLine("1, 1, 1, 1, 1, 1, 1, 1,");
                 }
 
+                sb.AppendLine("0, 0, 0, 0, 0, 0, 0, 0, //stop bit");
                 if (cnt++ < Data.Count())
                 {
                     sb.AppendLine();
-                    sb.AppendLine("0, 0, 0, 0, 0, 0, 0, 0, //stop bit");
                     sb.AppendLine();
                 }
             }
@@ -266,7 +265,7 @@ namespace Blinky
             
             long nextTick = Stopwatch.GetTimestamp();
 
-            for (int i = 0; i < 35; i++)
+            for (int i = 0; i < 34; i++)
             {
                 // Busy-wait until the next microsecond interval is reached
                 while (Stopwatch.GetTimestamp() < nextTick)
@@ -278,14 +277,14 @@ namespace Blinky
                 {
                     Show(Color.White);
                 }
-                else if (i == 1 || i == 34)
+                else if (i == 33)
                 {
                     Show(Color.Black);
                 }
                 else
                 {
                     //transmit data bit by bit
-                    if (((data << (i - 2)) & 0x80000000) == 0)
+                    if (((data << (i - 1)) & 0x80000000) == 0)
                         Show(Color.Black);
                     else
                         Show(Color.White);
@@ -309,7 +308,7 @@ namespace Blinky
 
         private int CalculateBitOffset(int i)
         {
-            return i * 35 - 1;
+            return i * 34 - 1;
         }
 
         private UInt32 CreateTimeData(out DateTime startAt, int header, bool multipacket, int bitOffset)

@@ -256,10 +256,18 @@ public sealed class MainActivity : Activity
             var data = TransmissionProtocol.CreateDateData(DateTime.Now, 2);
             await StartTransmissionAsync(new[] { data }, DateTime.Now, frequency);
         });
-        var heartbeatButton = MakeActionButton("Heartbeat", async () =>
+        var ledColors = new (string Name, byte R, byte G, byte B)[]
+        {
+            ("Red", 15, 0, 0), ("Green", 0, 15, 0), ("Blue", 0, 0, 15),
+            ("Yellow", 15, 15, 0), ("Cyan", 0, 15, 15), ("Magenta", 15, 0, 15),
+            ("White", 15, 15, 15), ("Off", 0, 0, 0)
+        };
+        var ledSpinner = MakeSpinner(Array.ConvertAll(ledColors, c => c.Name), 0);
+        var ledButton = MakeActionButton("LED color", async () =>
         {
             var frequency = GetTransmissionFrequency();
-            var data = TransmissionProtocol.CreateHeartbeatData();
+            var color = ledColors[ledSpinner.SelectedItemPosition];
+            var data = TransmissionProtocol.CreateLedData(color.R, color.G, color.B);
             await StartTransmissionAsync(new[] { data }, DateTime.Now, frequency);
         });
         var testButton = MakeActionButton("Test", async () =>
@@ -269,8 +277,10 @@ public sealed class MainActivity : Activity
             await StartTransmissionAsync(new[] { data }, DateTime.Now, frequency);
         });
 
-        foreach (var button in new[] { timestampButton, dateButton, heartbeatButton, testButton })
+        foreach (var button in new[] { timestampButton, dateButton, testButton })
             card.AddView(button, MatchWrap(Dp(8)));
+        card.AddView(ledSpinner, MatchWrap(Dp(8)));
+        card.AddView(ledButton, MatchWrap(Dp(8)));
 
         _valueInput = new EditText(this)
         {
@@ -300,7 +310,7 @@ public sealed class MainActivity : Activity
 
         _transmitButtons = new[]
         {
-            timestampButton, dateButton, heartbeatButton, testButton, valueButton
+            timestampButton, dateButton, testButton, ledButton, valueButton
         };
     }
 
@@ -797,12 +807,11 @@ internal static class TransmissionProtocol
 {
     private const int HeaderTimeSet = 1;
     private const int HeaderDateSet = 2;
-    private const int HeaderHeartbeat = 3;
     private const int HeaderLatitude = 4;
     private const int HeaderLongitude = 5;
     private const int HeaderSetZone = 6;
     private const int HeaderTest = 7;
-    private const int HeaderPatch = 8;
+    private const int HeaderSetLed = 8;
 
     public static readonly int[] ReadFrequencyValues = { 1, 2, 4, 8, 16, 32, 64, 128 };
     public static readonly int[] SamplesPerBitValues = { 1, 2, 3, 4, 5, 6, 7, 8, 16, 32 };
@@ -831,22 +840,22 @@ internal static class TransmissionProtocol
             now,
             frequency,
             CalculateBitOffset(1),
-            multipacket: false,
-            immediate: false);
+            multipacket: false);
     }
 
     public static uint[] CreateDateTimeData(out DateTime startAt, DateTime now, double frequency)
     {
-        var heartbeatData = CreateHeartbeatData(
+        var packetBitOffset = CalculateBitOffset(2);
+        var timeData = CreateTimeData(
             out startAt,
-            out var endAt,
-            CalculateBitOffset(3),
+            HeaderTimeSet,
             now,
             frequency,
+            packetBitOffset,
             multipacket: true);
-        var timeData = CreateTimeData(endAt, HeaderTimeSet, multipacket: true, immediate: false);
-        var dateData = CreateDateData(endAt, HeaderDateSet);
-        return new[] { heartbeatData, timeData, dateData };
+        var transmissionTime = startAt.AddMilliseconds(packetBitOffset * 1000.0 / frequency);
+        var dateData = CreateDateData(transmissionTime, HeaderDateSet);
+        return new[] { timeData, dateData };
     }
 
     public static uint[] CreateDebugData(out DateTime startAt, DateTime now, double frequency)
@@ -861,8 +870,7 @@ internal static class TransmissionProtocol
             now,
             frequency,
             finalPacketBitOffset,
-            multipacket: true,
-            immediate: false);
+            multipacket: true);
         var transmissionTime = startAt.AddMilliseconds(finalPacketBitOffset * 1000.0 / frequency);
 
         return new[]
@@ -871,9 +879,8 @@ internal static class TransmissionProtocol
             CreateLocationData(1234, HeaderLatitude, multipacket: true),
             CreateLocationData(-5678, HeaderLongitude, multipacket: true),
             CreateTimeZoneData(15, multipacket: true),
-            CreatePatchData(0, isPlus: true, isSmaller: false, multipacket: true),
+            CreateLedData(15, 0, 0, multipacket: true),
             timeData,
-            CreateHeartbeatData(out _, out _, finalPacketBitOffset, now, frequency, multipacket: true),
             CreateTestData()
         };
     }
@@ -884,93 +891,73 @@ internal static class TransmissionProtocol
         DateTime now,
         double frequency,
         int bitOffset,
-        bool multipacket,
-        bool immediate)
+        bool multipacket)
     {
         startAt = now.AddMilliseconds(1000 - now.Millisecond);
         var timestamp = startAt.AddMilliseconds(bitOffset * 1000.0 / frequency);
-        return CreateTimeData(timestamp, header, multipacket, immediate);
+        return CreateTimeData(timestamp, header, multipacket);
     }
 
+    // Layout: multipacket(31) type(30..27) second(26..21) minute(20..15) hour(14..10) sync(9) checksum(7..0)
     private static uint CreateTimeData(
         DateTime timestamp,
         int header,
-        bool multipacket,
-        bool immediate)
-    {
-        var data = ((uint)header << 26)
-            | ((uint)timestamp.Second << 20)
-            | ((uint)timestamp.Minute << 14)
-            | ((uint)timestamp.Hour << 9);
-        if (multipacket)
-            data |= 0x80000000;
-        if (immediate)
-            data |= 0x40000000;
-
-        return AddChecksum(data);
-    }
-
-    private static uint CreateHeartbeatData(
-        out DateTime startAt,
-        out DateTime endAt,
-        int bitOffset,
-        DateTime now,
-        double frequency,
         bool multipacket)
     {
-        var offsetMilliseconds = (now.Millisecond + bitOffset * 1000.0 / frequency) % 1000;
-        startAt = now.AddMilliseconds(2000 - offsetMilliseconds);
-        endAt = startAt.AddMilliseconds(bitOffset * 1000.0 / frequency);
-        return CreateHeartbeatData(multipacket);
+        var data = ((uint)header << 27)
+            | ((uint)timestamp.Second << 21)
+            | ((uint)timestamp.Minute << 15)
+            | ((uint)timestamp.Hour << 10)
+            | (1u << 9);
+        if (multipacket)
+            data |= 0x80000000;
+
+        return AddChecksum(data);
     }
 
     private static int CalculateBitOffset(int packetIndex) =>
-        packetIndex * 33 + (packetIndex - 1);
+        packetIndex * 34 - 1;
 
+    // Layout: day(26..22) month(21..18) year-2020(17..12) checksum(7..0)
     public static uint CreateDateData(DateTime now, int header, bool multipacket = false)
     {
-        var data = ((uint)header << 26)
-            | ((uint)now.Day << 21)
-            | ((uint)now.Month << 17)
-            | ((uint)(now.Year - 2020) << 11);
+        var data = ((uint)header << 27)
+            | ((uint)now.Day << 22)
+            | ((uint)now.Month << 18)
+            | ((uint)(now.Year - 2020) << 12);
         if (multipacket)
             data |= 0x80000000;
         return AddChecksum(data);
     }
 
-    public static uint CreateHeartbeatData(bool multipacket = false)
-    {
-        var data = (uint)HeaderHeartbeat << 26;
-        if (multipacket)
-            data |= 0x80000000;
-        return AddChecksum(data);
-    }
-
+    // Layout: value(26..11) checksum(7..0)
     public static uint CreateLocationData(short value, int header, bool multipacket)
     {
-        var data = ((uint)header << 26) | ((uint)(ushort)value << 10);
+        var data = ((uint)header << 27) | ((uint)(ushort)value << 11);
         if (multipacket)
             data |= 0x80000000;
         return AddChecksum(data);
     }
 
+    // Layout: index(26..21) checksum(7..0)
     public static uint CreateTimeZoneData(byte index, bool multipacket = false)
     {
-        var data = ((uint)HeaderSetZone << 26) | ((uint)index << 20);
+        var data = ((uint)HeaderSetZone << 27) | ((uint)index << 21);
         if (multipacket)
             data |= 0x80000000;
         return AddChecksum(data);
     }
 
     public static uint CreateTestData() =>
-        AddChecksum((uint)HeaderTest << 26);
+        AddChecksum((uint)HeaderTest << 27);
 
-    private static uint CreatePatchData(byte offset, bool isPlus, bool isSmaller, bool multipacket)
+    // Layout: red(26..23) green(22..19) blue(18..15) checksum(7..0), 4 bits each
+    public static uint CreateLedData(byte red, byte green, byte blue, bool multipacket = false)
     {
-        var data = ((uint)HeaderPatch << 26)
-            | ((uint)(isSmaller ? 1 : 0) << 25)
-            | ((uint)(isPlus ? 1 : 0) << 24)
-            | ((uint)offset << 16);
+        var data = ((uint)HeaderSetLed << 27)
+            | ((uint)(red & 0xF) << 23)
+            | ((uint)(green & 0xF) << 19)
+            | ((uint)(blue & 0xF) << 15);
         if (multipacket)
             data |= 0x80000000;
         return AddChecksum(data);
