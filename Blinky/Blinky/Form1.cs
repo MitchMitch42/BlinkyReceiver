@@ -131,6 +131,7 @@ namespace Blinky
             buttonTransmitTimeZone.Enabled = false;
             buttonTransmitValue.Enabled = false;
             buttonTransmitLed.Enabled = false;
+            buttonTest.Enabled = false;
             Data = new List<UInt32>
             {
                 CreateLocationData(latitudeValue, BlinkReceiverHeaderLatitude, true),
@@ -313,17 +314,13 @@ namespace Blinky
 
         private UInt32 CreateTimeData(out DateTime startAt, int header, bool multipacket, int bitOffset)
         {
-            double ms = (1000.0 / Frequency);
-            DateTime dt = DateTime.Now;
-
-            startAt = dt.AddMilliseconds(1000 - dt.Millisecond);
-            //startAt = dt.AddMilliseconds(2000 - dt.Millisecond - ((bitoffset * 1000.0 / Frequency) % 1000));
-            //startAt = startAt.AddMilliseconds(1000 - startAt.Millisecond);
-
-            dt = startAt;
-            dt = dt.AddMilliseconds(bitOffset * ms);
-
-            return CreateTimeData(dt, header, multipacket);
+            TimeSpan offset = TimeSpan.FromSeconds(bitOffset / Frequency);
+            DateTime earliestTarget = DateTime.Now.AddSeconds(1).Add(offset);
+            long remainder = earliestTarget.Ticks % TimeSpan.TicksPerSecond;
+            DateTime target = remainder == 0 ? earliestTarget :
+                earliestTarget.AddTicks(TimeSpan.TicksPerSecond - remainder);
+            startAt = target.Subtract(offset);
+            return CreateTimeData(target, header, multipacket);
         }
 
         /// <summary>
@@ -420,13 +417,13 @@ namespace Blinky
 
         private List<UInt32> CreateDebugData(out DateTime startAt)
         {
-            int packetBitOffset = CalculateBitOffset(6);
+            int packetBitOffset = CalculateBitOffset(7);
             UInt32 timeData = CreateTimeData(
                 out startAt,
                 BlinkReceiverHeaderTimeSet,
                 true,
                 packetBitOffset);
-            DateTime transmissionTime = startAt.AddMilliseconds(packetBitOffset * 1000.0 / Frequency);
+            DateTime transmissionTime = startAt.Add(TimeSpan.FromSeconds(packetBitOffset / Frequency));
 
             return new List<UInt32>
             {
@@ -468,12 +465,18 @@ namespace Blinky
         }
 
         /// <summary>
-        /// calculate checksum from first 3 byte in data
+        /// Calculate CRC-8/SMBUS over the first three bytes.
         /// </summary>
         private byte CalculateChecksum(UInt32 data)
         {
-            UInt32 checksum = (data >> 24 & 0xFF) + (data >> 16 & 0xFF) + (data >> 8 & 0xFF);
-            return (byte)(checksum & 0xFF);
+            byte crc = 0;
+            for (int shift = 24; shift >= 8; shift -= 8)
+            {
+                crc ^= (byte)(data >> shift);
+                for (int bit = 0; bit < 8; bit++)
+                    crc = (byte)((crc << 1) ^ ((crc & 0x80) != 0 ? 0x07 : 0));
+            }
+            return crc;
         }
 
         private void buttonTest_Click(object sender, EventArgs e)

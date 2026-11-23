@@ -853,14 +853,14 @@ internal static class TransmissionProtocol
             frequency,
             packetBitOffset,
             multipacket: true);
-        var transmissionTime = startAt.AddMilliseconds(packetBitOffset * 1000.0 / frequency);
+        var transmissionTime = startAt.Add(TimeSpan.FromSeconds(packetBitOffset / frequency));
         var dateData = CreateDateData(transmissionTime, HeaderDateSet);
         return new[] { timeData, dateData };
     }
 
     public static uint[] CreateDebugData(out DateTime startAt, DateTime now, double frequency)
     {
-        const int packetCount = 8;
+        const int packetCount = 7;
         const int bitsPerPacketWithFraming = 34;
         const int finalPacketBitOffset = packetCount * bitsPerPacketWithFraming - 1;
 
@@ -871,7 +871,7 @@ internal static class TransmissionProtocol
             frequency,
             finalPacketBitOffset,
             multipacket: true);
-        var transmissionTime = startAt.AddMilliseconds(finalPacketBitOffset * 1000.0 / frequency);
+        var transmissionTime = startAt.Add(TimeSpan.FromSeconds(finalPacketBitOffset / frequency));
 
         return new[]
         {
@@ -893,8 +893,12 @@ internal static class TransmissionProtocol
         int bitOffset,
         bool multipacket)
     {
-        startAt = now.AddMilliseconds(1000 - now.Millisecond);
-        var timestamp = startAt.AddMilliseconds(bitOffset * 1000.0 / frequency);
+        var offset = TimeSpan.FromSeconds(bitOffset / frequency);
+        var earliestTarget = now.AddSeconds(1).Add(offset);
+        var remainder = earliestTarget.Ticks % TimeSpan.TicksPerSecond;
+        var timestamp = remainder == 0 ? earliestTarget :
+            earliestTarget.AddTicks(TimeSpan.TicksPerSecond - remainder);
+        startAt = timestamp.Subtract(offset);
         return CreateTimeData(timestamp, header, multipacket);
     }
 
@@ -978,7 +982,13 @@ internal static class TransmissionProtocol
 
     private static uint AddChecksum(uint data)
     {
-        var checksum = (byte)(((data >> 24) + (data >> 16) + (data >> 8)) & 0xFF);
-        return data + checksum;
+        byte crc = 0;
+        for (var shift = 24; shift >= 8; shift -= 8)
+        {
+            crc ^= (byte)(data >> shift);
+            for (var bit = 0; bit < 8; bit++)
+                crc = (byte)((crc << 1) ^ ((crc & 0x80) != 0 ? 0x07 : 0));
+        }
+        return data + crc;
     }
 }
