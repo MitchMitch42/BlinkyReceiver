@@ -692,11 +692,7 @@ public sealed class MainActivity : Activity
 
         try
         {
-            foreach (var value in data)
-            {
-                await TransmitAsync(value, startAt, frequency, cancellationToken);
-                startAt = startAt.AddMilliseconds(34_000.0 / frequency);
-            }
+            await TransmitAsync(data, startAt, frequency, cancellationToken);
         }
         catch (System.OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -720,36 +716,37 @@ public sealed class MainActivity : Activity
     }
 
     private async Task TransmitAsync(
-        uint data,
+        uint[] data,
         DateTime startAt,
         double frequency,
         CancellationToken cancellationToken)
     {
-        var startDelay = startAt - DateTime.Now;
-        if (startDelay > TimeSpan.Zero)
-            await Task.Delay(startDelay, cancellationToken);
-
         var timer = Stopwatch.StartNew();
+        var startDelay = startAt - DateTime.Now;
+        var startTicks = Math.Max(0L, (long)(startDelay.TotalSeconds * Stopwatch.Frequency));
         var intervalTicks = (long)(Stopwatch.Frequency / (double)frequency);
 
-        for (var step = 0; step <= 34; step++)
+        for (var step = 0; step < data.Length * 34; step++)
         {
-            await WaitUntilAsync(timer, step * intervalTicks, cancellationToken);
+            await WaitUntilAsync(timer, startTicks + step * intervalTicks, cancellationToken);
 
-            if (step == 0)
+            var packetStep = step % 34;
+            if (packetStep == 0)
             {
                 SetFlashColor(Color.White);
             }
-            else if (step == 33)
+            else if (packetStep == 33)
             {
                 SetFlashColor(Color.Black);
             }
-            else if (step < 33)
+            else
             {
-                var bit = 32 - step;
-                SetFlashColor(((data >> bit) & 1) == 0 ? Color.Black : Color.White);
+                var bit = 32 - packetStep;
+                SetFlashColor(((data[step / 34] >> bit) & 1) == 0 ? Color.Black : Color.White);
             }
         }
+
+        await WaitUntilAsync(timer, startTicks + data.Length * 34 * intervalTicks, cancellationToken);
     }
 
     private async Task WaitUntilAsync(
@@ -814,7 +811,7 @@ internal static class TransmissionProtocol
     private const int HeaderSetLed = 8;
 
     public static readonly int[] ReadFrequencyValues = { 1, 2, 4, 8, 16, 32, 64, 128 };
-    public static readonly int[] SamplesPerBitValues = { 1, 2, 3, 4, 5, 6, 7, 8, 16, 32 };
+    public static readonly int[] SamplesPerBitValues = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 32 };
     public static readonly string[] ReadFrequencies =
         Array.ConvertAll(ReadFrequencyValues, value => $"{value} Hz");
     public static readonly string[] SamplesPerBit =

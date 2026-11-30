@@ -73,7 +73,7 @@ namespace Blinky
             buttonTransmitValue.Enabled = false;
             buttonTransmitLed.Enabled = false;
             buttonTest.Enabled = false;
-            Data = new List<UInt32> { CreateTimeData(out StartAt, BlinkReceiverHeaderTimeSet, false, CalculateBitOffset(1)) };
+            Data = new List<UInt32> { CreateTimeData(BlinkReceiverHeaderTimeSet, out StartAt, out _};
             backgroundWorker1.RunWorkerAsync();
         }
 
@@ -226,11 +226,7 @@ namespace Blinky
             double microseconds = 1000.0 * 1000.0 / Frequency;
             long intervalTicks = (long)(microseconds * ticksPerMicrosecond);
 
-            foreach (UInt32 data in Data)
-            {
-                HighResTransmission(data, intervalTicks, StartAt);
-                StartAt = DateTime.Now;
-            }
+            HighResTransmission(Data, intervalTicks, StartAt);
 
             sb.Clear();
             int cnt = 1;
@@ -257,7 +253,7 @@ namespace Blinky
         /// <summary>
         /// Flicker the screen using pictureBox1.BackColor with a high resolution (ticks)
         /// </summary>
-        private void HighResTransmission(UInt32 data, long intervalTicks, DateTime startAt)
+        private void HighResTransmission(List<UInt32> data, long intervalTicks, DateTime startAt)
         {
             while(DateTime.Now < startAt)
             {
@@ -266,7 +262,7 @@ namespace Blinky
             
             long nextTick = Stopwatch.GetTimestamp();
 
-            for (int i = 0; i < 34; i++)
+            for (int step = 0; step < data.Count * 34; step++)
             {
                 // Busy-wait until the next microsecond interval is reached
                 while (Stopwatch.GetTimestamp() < nextTick)
@@ -274,18 +270,20 @@ namespace Blinky
                     // Optional: Thread.SpinWait(1) to reduce power consumption slightly
                 }
 
-                if (i == 0)
+                int packetStep = step % 34;
+                UInt32 packet = data[step / 34];
+                if (packetStep == 0)
                 {
                     Show(Color.White);
                 }
-                else if (i == 33)
+                else if (packetStep == 33)
                 {
                     Show(Color.Black);
                 }
                 else
                 {
                     //transmit data bit by bit
-                    if (((data << (i - 1)) & 0x80000000) == 0)
+                    if (((packet << (packetStep - 1)) & 0x80000000) == 0)
                         Show(Color.Black);
                     else
                         Show(Color.White);
@@ -312,15 +310,22 @@ namespace Blinky
             return i * 34 - 1;
         }
 
-        private UInt32 CreateTimeData(out DateTime startAt, int header, bool multipacket, int bitOffset)
+        private List<UInt32> CreateDateTimeData(out DateTime startAt)
         {
-            TimeSpan offset = TimeSpan.FromSeconds(bitOffset / Frequency);
-            DateTime earliestTarget = DateTime.Now.AddSeconds(1).Add(offset);
-            long remainder = earliestTarget.Ticks % TimeSpan.TicksPerSecond;
-            DateTime target = remainder == 0 ? earliestTarget :
-                earliestTarget.AddTicks(TimeSpan.TicksPerSecond - remainder);
-            startAt = target.Subtract(offset);
-            return CreateTimeData(target, header, multipacket);
+            UInt32 timeData = CreateTimeData(BlinkReceiverHeaderTimeSet, out startAt, out DateTime endAt, CalculateBitOffset(2), true);
+            UInt32 dateData = CreateDateData(endAt, BlinkReceiverHeaderDateSet, false);
+            return new List<UInt32> { timeData, dateData };
+        }
+
+        private UInt32 CreateTimeData(int header, out DateTime startAt, out DateTime endAt, int bitOffset = 34, bool multipacket = false)
+        {
+            double ms = (1000.0 / Frequency);
+            DateTime dt = DateTime.Now;
+            double offsetMs = (dt.Millisecond + bitOffset * ms) % 1000;
+            startAt = dt.AddMilliseconds(2000 - offsetMs);
+            endAt = startAt.AddMilliseconds(bitOffset * ms);
+
+            return CreateTimeData(endAt, header, multipacket);
         }
 
         /// <summary>
@@ -346,32 +351,27 @@ namespace Blinky
             return data;
         }
 
-        private List<UInt32> CreateDateTimeData(out DateTime startAt)
+        /// <summary>
+        /// Create 32 bit containing current date
+        /// Packet type 0x2 in bits 27-30; bit 31 indicates another packet follows
+        /// 5 Bit Day
+        /// 4 Bit Month
+        /// 6 Bit Year (current year - 2020)
+        /// 4 Bits Unused
+        /// 8 Bit Checksum
+        /// </summary>
+        private UInt32 CreateDateData(int header, bool multipacket = false)
         {
-            int packetBitOffset = CalculateBitOffset(2);
-            UInt32 timeData = CreateTimeData(
-                out startAt,
-                BlinkReceiverHeaderTimeSet,
-                true,
-                packetBitOffset);
-            DateTime transmissionTime = startAt.AddMilliseconds(packetBitOffset * 1000.0 / Frequency);
-            UInt32 dateData = CreateDateData(transmissionTime, BlinkReceiverHeaderDateSet, false);
-            return new List<UInt32> { timeData, dateData };
-/*          UInt32 heartbeatData= CreateHeartbeatData(out startAt, out DateTime endAt, CalculateBitOffset(3), true);
-            UInt32 timeData = CreateTimeData(endAt, BlinkReceiverHeaderTimeSet, true);
-            UInt32 dateData = CreateDateData(endAt, BlinkReceiverHeaderDateSet, false);
-            return new List<UInt32> { heartbeatData, timeData, dateData};*/
+            return CreateDateData(DateTime.Now, header, multipacket);
         }
 
-        private UInt32 CreateHeartbeatData(out DateTime startAt, out DateTime endAt, int bitOffset = 33, bool multipacket = false)
+        private UInt32 CreateDateData(DateTime dt, int header, bool multipacket)
         {
-            double ms = (1000.0 / Frequency);
-            DateTime dt = DateTime.Now;
-            double offsetMs = (dt.Millisecond + bitOffset * ms) % 1000;
-            startAt = dt.AddMilliseconds(2000 - offsetMs);
-            endAt = startAt.AddMilliseconds(bitOffset * ms);
+            int day = dt.Day;
+            int month = dt.Month;
+            int year = dt.Year - 2020;
 
-            UInt32 data = (UInt32)BlinkReceiverHeaderHeartbeat << 27;
+            UInt32 data = (UInt32)((header << 27) + (day << 22) + (month << 18) + (year << 12));
             if (multipacket)
                 data |= 0x80000000;
             data += CalculateChecksum(data);
@@ -414,56 +414,7 @@ namespace Blinky
             data += CalculateChecksum(data);
             return data;
         }
-
-        private List<UInt32> CreateDebugData(out DateTime startAt)
-        {
-            int packetBitOffset = CalculateBitOffset(7);
-            UInt32 timeData = CreateTimeData(
-                out startAt,
-                BlinkReceiverHeaderTimeSet,
-                true,
-                packetBitOffset);
-            DateTime transmissionTime = startAt.Add(TimeSpan.FromSeconds(packetBitOffset / Frequency));
-
-            return new List<UInt32>
-            {
-                CreateDateData(transmissionTime, BlinkReceiverHeaderDateSet, true),
-                CreateLocationData(1234, BlinkReceiverHeaderLatitude, true),
-                CreateLocationData(-5678, BlinkReceiverHeaderLongitude, true),
-                CreateTimeZoneData(15, true),
-                CreateLedData(15, 0, 0, true),
-                timeData,
-                CreateTestData()
-            };
-        }
-
-        /// <summary>
-        /// Create 32 bit containing current date
-        /// Packet type 0x2 in bits 27-30; bit 31 indicates another packet follows
-        /// 5 Bit Day
-        /// 4 Bit Month
-        /// 6 Bit Year (current year - 2020)
-        /// 4 Bits Unused
-        /// 8 Bit Checksum
-        /// </summary>
-        private UInt32 CreateDateData(int header, bool multipacket = false)
-        {
-            return CreateDateData(DateTime.Now, header, multipacket);
-        }
-
-        private UInt32 CreateDateData(DateTime dt, int header, bool multipacket)
-        {
-            int day = dt.Day;
-            int month = dt.Month;
-            int year = dt.Year - 2020;
-
-            UInt32 data = (UInt32)((header << 27) + (day << 22) + (month << 18) + (year << 12));
-            if (multipacket)
-                data |= 0x80000000;
-            data += CalculateChecksum(data);
-            return data;
-        }
-
+        
         /// <summary>
         /// Calculate CRC-8/SMBUS over the first three bytes.
         /// </summary>
